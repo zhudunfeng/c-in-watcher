@@ -13,6 +13,12 @@ python app.py
 
 如需读取更多系统进程的可执行文件路径和打开文件信息，可用“以管理员身份运行”打开终端后启动。程序会默认监听 `C:\`，也可以选择更小的目录以减少事件量。
 
+## 桌面版构建
+
+GitHub Actions 工作流只配置了手动触发，不会在推送或创建 Pull Request 时自动运行。在仓库的 **Actions** 页面选择 **Build Windows desktop**，点击 **Run workflow**。完成后下载 `CDriveWatcher-windows-*` artifact 并完整解压，保持 `CDriveWatcher.exe` 与 `_internal/` 目录处于同一目录，再运行 exe；不要从 PyInstaller 的 `build/` 工作目录运行。目标电脑无需单独安装 Python。
+
+打包版首次启动会在 `CDriveWatcher.exe` 所在目录创建 `data/`、`exports/` 和 `runtime/`，数据库、导出文件及运行时临时文件均保存在这些目录中。请将程序放在有写入权限的位置。
+
 ## 统计口径
 
 - 文件系统事件来自 Windows 目录变更通知，记录事件时间、动作、路径和事件发生时可读取到的当前文件大小。Windows 目录通知不提供单次写入的字节数。

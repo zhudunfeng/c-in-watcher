@@ -1,0 +1,60 @@
+name: Build Windows desktop
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Build desktop application
+        shell: pwsh
+        run: |
+          $pythonDirectory = Split-Path (Get-Command python).Source
+          # 防止 PyInstaller 从构建机 PATH 收集不兼容的原生 DLL。
+          $env:PATH = "$pythonDirectory;$env:WINDIR\System32;$env:WINDIR"
+          python -m PyInstaller --noconfirm --clean --windowed --name CDriveWatcher app.py
+
+      - name: Verify packaged desktop startup
+        shell: pwsh
+        run: |
+          $applicationDirectory = (Resolve-Path "dist\CDriveWatcher").Path
+          $executable = Join-Path $applicationDirectory "CDriveWatcher.exe"
+          $process = Start-Process -FilePath $executable -ArgumentList "--smoke-test" -PassThru -WindowStyle Hidden
+          if (-not $process.WaitForExit(10000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "CDriveWatcher.exe did not finish its smoke test within 10 seconds."
+          }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) {
+            throw "CDriveWatcher.exe failed its smoke test (exit code: $($process.ExitCode))."
+          }
+          foreach ($directory in @("data", "runtime")) {
+            if (-not (Test-Path (Join-Path $applicationDirectory $directory))) {
+              throw "The application did not create its $directory directory beside the executable."
+            }
+          }
+
+      - name: Upload desktop application
+        uses: actions/upload-artifact@v7
+        with:
+          name: CDriveWatcher-windows-${{ github.run_number }}
+          path: dist/CDriveWatcher/
+          if-no-files-found: error
+          retention-days: 14

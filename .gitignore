@@ -1,5 +1,8 @@
 __pycache__/
 *.py[cod]
+build/
+dist/
+CDriveWatcher.spec
 runtime/*
 !runtime/.gitkeep
 data/*.sqlite3

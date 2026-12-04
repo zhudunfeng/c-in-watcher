@@ -7,7 +7,8 @@ import sys
 from collections import defaultdict, deque
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent
+# 打包运行时将数据与临时目录放在可执行文件旁，源码运行时使用项目目录。
+BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 RUNTIME_DIR = BASE_DIR / "runtime"
 RUNTIME_DIR.mkdir(exist_ok=True)
 os.environ["TMP"] = str(RUNTIME_DIR)
