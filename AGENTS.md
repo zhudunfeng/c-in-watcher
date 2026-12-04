@@ -7,7 +7,7 @@
 - 方法入参出参需要有类型
 - 每一个配置参数上必须存在中文解释
 - 如果系统存在codegraph,代码检索尽量使用codegraph cli或codegraph mcp
-- 当存在trellis时，使用trellis推进，计划自动创建任务并生成prd
+- 当存在trellis时，使用trellis推进，计划自动创建任务并生成prd, 如果不存在trellis则prd文件放到 docs/prd_records目录中，并且每次执行完成计划后自动归档并总结
 - 每次代码生成的单元测试类在完成任务后自动清除
 - 异常必须做到一错一码
 - 参数与方法命名要见名知意，尽量使用对应类的驼峰命名，避免使用缩写
