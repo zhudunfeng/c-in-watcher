@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import logging
 import sys
 from collections import defaultdict, deque
+from datetime import datetime
 from pathlib import Path
+import time
 
 # 打包运行时将数据与临时目录放在可执行文件旁，源码运行时使用项目目录。
 BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -19,6 +22,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -27,6 +31,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QTabWidget,
     QTableWidget,
@@ -36,10 +41,14 @@ from PySide6.QtWidgets import (
 )
 
 from monitor import MonitorThreads
-from storage import MonitorStore
+from storage import MonitorStore, StorageOperationError
+
+
+LOGGER = logging.getLogger("c_drive_watcher.app")
 
 
 def format_bytes(value: int | float) -> str:
+    """将字节数格式化为便于阅读的单位文本。"""
     amount = max(0, float(value))
     units = ("B", "KB", "MB", "GB", "TB")
     for unit in units:
@@ -50,6 +59,7 @@ def format_bytes(value: int | float) -> str:
 
 
 def table_item(text: str, *, muted: bool = False, mono: bool = False) -> QTableWidgetItem:
+    """创建不可编辑的表格单元格，并按需要设置弱化色或等宽字体。"""
     item = QTableWidgetItem(text)
     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
     if muted:
@@ -60,7 +70,8 @@ def table_item(text: str, *, muted: bool = False, mono: bool = False) -> QTableW
 
 
 class MetricValue(QWidget):
-    def __init__(self, label: str, value: str = "0", parent=None):
+    def __init__(self, label: str, value: str = "0", parent: QWidget | None = None) -> None:
+        """创建带标题和数值的指标控件。"""
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 20, 4)
@@ -74,12 +85,14 @@ class MetricValue(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self) -> None:
+        """初始化主窗口、数据存储和自动清理计时器。"""
         super().__init__()
         self.setWindowTitle("C 盘写入监控")
         self.resize(1400, 900)
         self.setMinimumSize(980, 650)
         self.store = MonitorStore(BASE_DIR / "data")
+        self.cleanup_settings = self.store.load_cleanup_settings()
         self.monitor: MonitorThreads | None = None
         self.events: deque[dict] = deque(maxlen=1200)
         self.pending_events: list[dict] = []
@@ -88,6 +101,7 @@ class MainWindow(QMainWindow):
         self.process_rows: list[dict] = []
         self.session_bytes = 0
         self.session_started = False
+        self._is_closing = False
 
         self._build_ui()
         self._apply_style()
@@ -96,9 +110,16 @@ class MainWindow(QMainWindow):
         self.flush_timer.setInterval(700)
         self.flush_timer.timeout.connect(self._flush_events)
         self.flush_timer.start()
+        self.cleanup_timer = QTimer(self)
+        # 使用短周期检查到期时间，支持较长的小时级配置并避免 Qt 毫秒间隔溢出。
+        self.cleanup_timer.setInterval(60_000)
+        self.cleanup_timer.timeout.connect(self._auto_cleanup)
+        self.cleanup_timer.start()
+        QTimer.singleShot(1200, self._auto_cleanup)
         self.set_status("idle", "未开始")
 
     def _build_ui(self) -> None:
+        """构建实时监控、历史统计和记录瘦身界面。"""
         root = QWidget()
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(20, 16, 20, 12)
@@ -250,6 +271,39 @@ class MainWindow(QMainWindow):
         self.history_summary = QLabel()
         self.history_summary.setObjectName("subtleText")
         history_layout.addWidget(self.history_summary)
+
+        cleanup_controls = QHBoxLayout()
+        self.cleanup_enabled = QCheckBox("启用自动清理")
+        self.cleanup_enabled.setChecked(bool(self.cleanup_settings["enabled"]))
+        self.cleanup_enabled.setToolTip("启用后，程序会按执行间隔自动删除超过保留天数的历史记录。")
+        cleanup_controls.addWidget(self.cleanup_enabled)
+        cleanup_controls.addWidget(QLabel("保留天数"))
+        self.retention_days_spin = QSpinBox()
+        self.retention_days_spin.setRange(1, 3650)
+        self.retention_days_spin.setValue(int(self.cleanup_settings["retention_days"]))
+        self.retention_days_spin.setSuffix(" 天")
+        self.retention_days_spin.setToolTip("只保留最近指定天数的文件事件和进程写入统计，范围为 1 到 3650 天。")
+        cleanup_controls.addWidget(self.retention_days_spin)
+        cleanup_controls.addWidget(QLabel("自动清理间隔"))
+        self.cleanup_interval_spin = QSpinBox()
+        self.cleanup_interval_spin.setRange(1, 720)
+        self.cleanup_interval_spin.setValue(int(self.cleanup_settings["interval_hours"]))
+        self.cleanup_interval_spin.setSuffix(" 小时")
+        self.cleanup_interval_spin.setToolTip("自动清理检查间隔，范围为 1 到 720 小时；到期后执行一次清理。")
+        cleanup_controls.addWidget(self.cleanup_interval_spin)
+        self.save_cleanup_button = QPushButton("保存清理设置")
+        self.save_cleanup_button.setToolTip("保存保留天数、自动开关和执行间隔。")
+        self.save_cleanup_button.clicked.connect(self._save_cleanup_settings)
+        cleanup_controls.addWidget(self.save_cleanup_button)
+        self.cleanup_now_button = QPushButton("立即清理")
+        self.cleanup_now_button.setToolTip("立即清理超过保留天数的文件事件和进程写入统计。")
+        self.cleanup_now_button.clicked.connect(self._cleanup_now)
+        cleanup_controls.addWidget(self.cleanup_now_button)
+        cleanup_controls.addStretch(1)
+        history_layout.addLayout(cleanup_controls)
+        self.cleanup_status = QLabel()
+        self.cleanup_status.setObjectName("subtleText")
+        history_layout.addWidget(self.cleanup_status)
         self.history_table = QTableWidget(0, 2)
         self.history_table.setHorizontalHeaderLabels(["进程", "累计观测写入"])
         self.history_table.setAlternatingRowColors(True)
@@ -259,6 +313,7 @@ class MainWindow(QMainWindow):
         self.history_table.setColumnWidth(0, 280)
         history_layout.addWidget(self.history_table, 1)
         self.tabs.addTab(self.history_tab, "历史统计与导出")
+        self._update_cleanup_status()
 
         footnote = QLabel(
             "文件事件不包含写入 PID；进程计数覆盖全部目标路径，可能关联项按高写入进程当前打开路径匹配。"
@@ -269,6 +324,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
     def _apply_style(self) -> None:
+        """应用统一的桌面界面样式。"""
         self.setStyleSheet(
             """
             QWidget { background: #f5f7f8; color: #18252c; font-family: 'Microsoft YaHei UI', 'Segoe UI'; font-size: 10pt; }
@@ -298,11 +354,13 @@ class MainWindow(QMainWindow):
         )
 
     def _browse_root(self) -> None:
+        """打开目录选择框并更新监控目录输入框。"""
         root = QFileDialog.getExistingDirectory(self, "选择监控目录", self.root_input.text() or "C:\\")
         if root:
             self.root_input.setText(root)
 
     def _start(self) -> None:
+        """校验目录并启动文件事件和进程采集线程。"""
         root = os.path.abspath(self.root_input.text().strip())
         if not os.path.isdir(root):
             QMessageBox.warning(self, "目录无效", "请选择一个存在且可访问的目录。")
@@ -339,6 +397,7 @@ class MainWindow(QMainWindow):
         self.set_status("starting", "正在启动")
 
     def _stop(self) -> None:
+        """停止监控线程并刷新历史统计。"""
         if self.monitor:
             self.monitor.stop()
             self.monitor = None
@@ -351,6 +410,7 @@ class MainWindow(QMainWindow):
         self._refresh_history()
 
     def _on_file_event(self, event: dict) -> None:
+        """接收文件事件并加入实时列表和待保存队列。"""
         self.events.appendleft(event)
         self.pending_events.append(event)
         self.events_dirty = True
@@ -358,6 +418,7 @@ class MainWindow(QMainWindow):
         self.event_metric.value.setText(f"{self.session_event_count:,}")
 
     def _on_process_snapshot(self, rows: list[dict]) -> None:
+        """接收进程采样结果，刷新指标并保存历史累计数据。"""
         self.process_rows = rows
         self.session_bytes += sum(row["write_delta"] for row in rows)
         total_rate = sum(row["write_rate"] for row in rows)
@@ -369,9 +430,11 @@ class MainWindow(QMainWindow):
         self._refresh_history()
 
     def _on_status(self, state: str, message: str) -> None:
+        """接收采集线程状态并更新窗口状态指示器。"""
         self.set_status(state, message)
 
     def set_status(self, state: str, message: str) -> None:
+        """按照采集状态设置颜色和提示文本。"""
         colors = {
             "watching": "#159447",
             "sampling": "#167d75",
@@ -385,6 +448,7 @@ class MainWindow(QMainWindow):
         self.status_text.setText(message)
 
     def _render_events(self) -> None:
+        """根据筛选条件渲染最近的文件系统事件。"""
         query = self.event_filter.text().strip().casefold() if hasattr(self, "event_filter") else ""
         rows = [
             event
@@ -421,6 +485,7 @@ class MainWindow(QMainWindow):
         self.event_table.setUpdatesEnabled(True)
 
     def _render_processes(self) -> None:
+        """根据筛选条件渲染进程写入采样结果。"""
         query = self.process_filter.text().strip().casefold() if hasattr(self, "process_filter") else ""
         rows = [
             row
@@ -453,6 +518,7 @@ class MainWindow(QMainWindow):
         self.process_table.setUpdatesEnabled(True)
 
     def _flush_events(self) -> None:
+        """将待保存文件事件写入 SQLite，并刷新实时事件表。"""
         if self.pending_events:
             batch, self.pending_events = self.pending_events, []
             self.store.save_file_events(batch)
@@ -464,6 +530,7 @@ class MainWindow(QMainWindow):
             self._render_events()
 
     def _refresh_history(self) -> None:
+        """刷新历史统计页中的数量、汇总和进程排行。"""
         if not hasattr(self, "history_table"):
             return
         count = self.store.file_event_count()
@@ -478,25 +545,124 @@ class MainWindow(QMainWindow):
             self.history_table.setItem(row, 0, table_item(name))
             self.history_table.setItem(row, 1, table_item(format_bytes(amount)))
 
+    def _update_cleanup_status(self, message: str | None = None) -> None:
+        """更新记录瘦身状态文字，展示自动开关和最近一次执行时间。"""
+        if message:
+            self.cleanup_status.setText(message)
+            return
+        last_cleanup_at = float(self.cleanup_settings.get("last_cleanup_at", 0.0))
+        if last_cleanup_at:
+            last_text = datetime.fromtimestamp(last_cleanup_at).strftime("%Y-%m-%d %H:%M:%S")
+            self.cleanup_status.setText(
+                f"自动清理：{'已启用' if self.cleanup_settings['enabled'] else '已停用'}    |    最近执行：{last_text}"
+            )
+        else:
+            self.cleanup_status.setText(
+                f"自动清理：{'已启用' if self.cleanup_settings['enabled'] else '已停用'}    |    尚未执行清理"
+            )
+
+    def _save_cleanup_settings(self) -> None:
+        """保存记录瘦身配置并重新应用自动清理计时器。"""
+        settings = {
+            "enabled": self.cleanup_enabled.isChecked(),
+            "interval_hours": self.cleanup_interval_spin.value(),
+            "retention_days": self.retention_days_spin.value(),
+            "last_cleanup_at": self.cleanup_settings.get("last_cleanup_at", 0.0),
+        }
+        try:
+            self.store.save_cleanup_settings(settings)
+            self.cleanup_settings = settings
+            self._configure_cleanup_timer()
+            self._update_cleanup_status("记录瘦身设置已保存。")
+            LOGGER.info(
+                "[CONFIG-OK] 已保存记录瘦身配置：自动清理=%s，保留=%d 天，间隔=%d 小时",
+                "开启" if settings["enabled"] else "关闭",
+                settings["retention_days"],
+                settings["interval_hours"],
+            )
+        except StorageOperationError as exc:
+            LOGGER.error("[%s] %s", exc.error_code, exc.message)
+            self._update_cleanup_status(f"保存失败：{exc}")
+            QMessageBox.warning(self, "保存失败", str(exc))
+
+    def _configure_cleanup_timer(self) -> None:
+        """根据当前配置启停自动清理检查计时器。"""
+        self.cleanup_timer.stop()
+        if self.cleanup_settings.get("enabled", True):
+            self.cleanup_timer.start()
+
+    def _auto_cleanup(self) -> None:
+        """检查自动清理是否到期，到期后执行记录瘦身。"""
+        if self._is_closing:
+            return
+        if not self.cleanup_settings.get("enabled", True):
+            return
+        last_cleanup_at = float(self.cleanup_settings.get("last_cleanup_at", 0.0))
+        interval_seconds = int(self.cleanup_settings.get("interval_hours", 24)) * 60 * 60
+        if last_cleanup_at and time.time() - last_cleanup_at < interval_seconds:
+            return
+        self._execute_cleanup(manual=False)
+
+    def _cleanup_now(self) -> None:
+        """响应立即清理按钮，执行一次手动记录瘦身。"""
+        self._execute_cleanup(manual=True)
+
+    def _execute_cleanup(self, manual: bool) -> None:
+        """保存待写入事件后执行清理，并刷新界面和自动清理时间戳。"""
+        self._flush_events()
+        try:
+            result = self.store.cleanup_records(int(self.cleanup_settings["retention_days"]))
+            cleanup_at = time.time()
+            self.cleanup_settings["last_cleanup_at"] = cleanup_at
+            self.store.save_cleanup_settings(self.cleanup_settings)
+            self._refresh_history()
+            self._update_cleanup_status(
+                "清理完成：删除文件事件 %d 条，进程统计 %d 条，释放 %s。"
+                % (
+                    result["deleted_file_events"],
+                    result["deleted_process_rows"],
+                    format_bytes(result["freed_bytes"]),
+                )
+            )
+            if manual:
+                QMessageBox.information(self, "清理完成", self.cleanup_status.text())
+        except StorageOperationError as exc:
+            LOGGER.error("[%s] %s", exc.error_code, exc.message)
+            self._update_cleanup_status(f"清理失败：{exc}")
+            if manual:
+                QMessageBox.warning(self, "清理失败", str(exc))
+
     def _export(self) -> None:
+        """将历史文件事件导出到项目 exports 目录并提示结果。"""
         self._flush_events()
         output = self.store.export_csv(BASE_DIR / "exports")
         QMessageBox.information(self, "导出完成", f"文件事件已导出到：\n{output}")
 
     def closeEvent(self, event) -> None:
+        """关闭窗口前停止采集、刷新缓存并关闭数据库。"""
+        self._is_closing = True
         if self.monitor:
             self.monitor.stop()
             self.monitor = None
         self.flush_timer.stop()
+        self.cleanup_timer.stop()
         self._flush_events()
         self.store.close()
         super().closeEvent(event)
 
 
 def main() -> int:
+    """启动 Windows Qt 应用并配置项目目录内的运行日志。"""
     if os.name != "nt":
         print("此工具使用 Windows 文件系统通知，只能在 Windows 上运行。", file=sys.stderr)
         return 2
+    logging.basicConfig(
+        filename=str(RUNTIME_DIR / "app.log"),
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        encoding="utf-8",
+    )
+    LOGGER.info("应用启动")
     app = QApplication(sys.argv)
     app.setApplicationName("C 盘写入监控")
     window = MainWindow()

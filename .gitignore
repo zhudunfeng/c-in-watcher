@@ -8,5 +8,6 @@ runtime/*
 data/*.sqlite3
 data/*.sqlite3-shm
 data/*.sqlite3-wal
+data/cleanup_settings.json
 exports/*
 !exports/.gitkeep
