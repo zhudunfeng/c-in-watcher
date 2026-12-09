@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import logging
+import ctypes
 import sys
 from collections import defaultdict, deque
 from datetime import datetime
@@ -12,6 +13,10 @@ import time
 
 # 打包运行时将数据与临时目录放在可执行文件旁，源码运行时使用项目目录。
 BASE_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+# 图标资源目录：冻结运行时由 PyInstaller 将资源放在模块所在的 _internal 目录。
+APPLICATION_ICON_PATH = Path(__file__).resolve().parent / "assets" / "app-icon.ico"
+# Windows 任务栏标识：将本应用窗口归为独立应用并显示自己的图标。
+WINDOWS_APPLICATION_ID = "CDriveWatcher.Desktop"
 RUNTIME_DIR = BASE_DIR / "runtime"
 RUNTIME_DIR.mkdir(exist_ok=True)
 os.environ["TMP"] = str(RUNTIME_DIR)
@@ -19,7 +24,7 @@ os.environ["TEMP"] = str(RUNTIME_DIR)
 os.environ["TMPDIR"] = str(RUNTIME_DIR)
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -45,6 +50,21 @@ from storage import MonitorStore, StorageOperationError
 
 
 LOGGER = logging.getLogger("c_drive_watcher.app")
+
+
+def configureWindowsTaskbar() -> None:
+    """设置 Windows 任务栏应用标识，保证源码和冻结运行时均使用独立图标。"""
+    try:
+        shellLibrary = ctypes.WinDLL("shell32")
+        setApplicationId = shellLibrary.SetCurrentProcessExplicitAppUserModelID
+        setApplicationId.argtypes = [ctypes.c_wchar_p]
+        setApplicationId.restype = ctypes.c_long
+        result = setApplicationId(WINDOWS_APPLICATION_ID)
+    except (AttributeError, OSError) as error:
+        LOGGER.warning("[ICON-002] 无法设置 Windows 任务栏应用标识：%s", error)
+        return
+    if result != 0:
+        LOGGER.warning("[ICON-003] Windows 拒绝设置任务栏应用标识，返回码：%d", result)
 
 
 def format_bytes(value: int | float) -> str:
@@ -663,9 +683,20 @@ def main() -> int:
         encoding="utf-8",
     )
     LOGGER.info("应用启动")
+    configureWindowsTaskbar()
     app = QApplication(sys.argv)
     app.setApplicationName("C 盘写入监控")
+    applicationIcon = QIcon(str(APPLICATION_ICON_PATH))
+    # 主动解码以识别缺失或损坏的资源，避免构建启动检查漏掉空白图标。
+    if applicationIcon.pixmap(32, 32).isNull():
+        LOGGER.error("[ICON-001] 应用图标加载失败：%s", APPLICATION_ICON_PATH)
+        if "--smoke-test" in sys.argv:
+            return 3
+    else:
+        app.setWindowIcon(applicationIcon)
+        LOGGER.info("应用图标已加载：%s", APPLICATION_ICON_PATH)
     window = MainWindow()
+    window.setWindowIcon(applicationIcon)
     window.show()
     if "--smoke-test" in sys.argv:
         QTimer.singleShot(900, window.close)

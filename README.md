@@ -19,6 +19,27 @@ GitHub Actions 工作流只配置了手动触发，不会在推送或创建 Pull
 
 打包版首次启动会在 `CDriveWatcher.exe` 所在目录创建 `data/`、`exports/` 和 `runtime/`，数据库、导出文件及运行时临时文件均保存在这些目录中。请将程序放在有写入权限的位置。
 
+### 应用图标
+
+图标以深蓝底板、浅色硬盘和青绿色写入脉冲表示磁盘活动监控，应用于 exe 文件、任务栏和窗口标题栏。矢量源文件为 `assets/app-icon.svg`，Windows 图标为 `assets/app-icon.ico`，包含 16–256 像素的十种尺寸。修改 SVG 后执行 `python tools/generate_icon.py` 即可重新生成，无需安装额外图像库。
+
+手动构建时，在项目目录安装 `pyinstaller` 后执行以下命令。GitHub Actions 使用相同的生成脚本和 `CDriveWatcher.spec` 配置，自动携带图标资源：
+
+```powershell
+$pythonDirectory = Split-Path (Get-Command python).Source
+# 隔离 PATH，避免收集其他软件附带的不兼容 DLL。
+$env:PATH = "$pythonDirectory;$env:WINDIR\System32;$env:WINDIR"
+# 将构建临时文件保存在项目目录。
+$runtimeDirectory = (New-Item -ItemType Directory -Path runtime -Force).FullName
+$env:TEMP = $runtimeDirectory
+$env:TMP = $runtimeDirectory
+$env:TMPDIR = $runtimeDirectory
+# PyInstaller 的构建缓存也存放在项目内。
+$env:PYINSTALLER_CONFIG_DIR = Join-Path $runtimeDirectory "pyinstaller"
+python tools/generate_icon.py
+python -m PyInstaller --noconfirm --clean CDriveWatcher.spec
+```
+
 ## 统计口径
 
 - 文件系统事件来自 Windows 目录变更通知，记录事件时间、动作、路径和事件发生时可读取到的当前文件大小。Windows 目录通知不提供单次写入的字节数。

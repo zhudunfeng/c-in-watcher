@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">C 盘写入监控</title>
+  <desc id="description">深蓝圆角底板上的浅色硬盘与青绿色写入脉冲。</desc>
+  <defs>
+    <linearGradient id="background" x1="24" y1="8" x2="232" y2="248" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#254D76"/>
+      <stop offset="1" stop-color="#0B1C32"/>
+    </linearGradient>
+    <linearGradient id="drive" x1="128" y1="56" x2="128" y2="206" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D4E5EE"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#background)"/>
+  <rect x="9" y="9" width="238" height="238" rx="55" fill="none" stroke="#719CB9" stroke-opacity=".3" stroke-width="2"/>
+  <path d="M84 56H172C181 56 187 61 189 69L208 160V184C208 196 198 206 186 206H70C58 206 48 196 48 184V160L67 69C69 61 75 56 84 56Z" fill="url(#drive)"/>
+  <path d="M49 162H207" fill="none" stroke="#A2BDCE" stroke-width="4"/>
+  <path d="M77 117H95L108 89L129 143L144 105L156 117H179" fill="none" stroke="#078B83" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M73 184H105" fill="none" stroke="#254D76" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="180" cy="184" r="7" fill="#078B83"/>
+</svg>

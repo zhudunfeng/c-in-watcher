@@ -29,7 +29,17 @@ jobs:
           $pythonDirectory = Split-Path (Get-Command python).Source
           # 防止 PyInstaller 从构建机 PATH 收集不兼容的原生 DLL。
           $env:PATH = "$pythonDirectory;$env:WINDIR\System32;$env:WINDIR"
-          python -m PyInstaller --noconfirm --clean --windowed --name CDriveWatcher app.py
+          # 构建过程的临时文件也保存在项目目录中。
+          $runtimeDirectory = (New-Item -ItemType Directory -Path runtime -Force).FullName
+          $env:TEMP = $runtimeDirectory
+          $env:TMP = $runtimeDirectory
+          $env:TMPDIR = $runtimeDirectory
+          # PyInstaller 的构建缓存也存放在项目内。
+          $env:PYINSTALLER_CONFIG_DIR = Join-Path $runtimeDirectory "pyinstaller"
+          python tools/generate_icon.py
+          if ($LASTEXITCODE -ne 0) { throw "应用图标生成失败。" }
+          python -m PyInstaller --noconfirm --clean CDriveWatcher.spec
+          if ($LASTEXITCODE -ne 0) { throw "桌面应用构建失败。" }
 
       - name: Verify packaged desktop startup
         shell: pwsh
@@ -45,6 +55,16 @@ jobs:
           if ($process.ExitCode -ne 0) {
             throw "CDriveWatcher.exe failed its smoke test (exit code: $($process.ExitCode))."
           }
+          $packagedIcon = Join-Path $applicationDirectory "_internal\assets\app-icon.ico"
+          if (-not (Test-Path $packagedIcon)) {
+            throw "The application is missing its packaged Qt icon: $packagedIcon"
+          }
+          Add-Type -AssemblyName System.Drawing
+          $embeddedIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($executable)
+          if ($null -eq $embeddedIcon) {
+            throw "CDriveWatcher.exe does not expose its embedded application icon."
+          }
+          $embeddedIcon.Dispose()
           foreach ($directory in @("data", "runtime")) {
             if (-not (Test-Path (Join-Path $applicationDirectory $directory))) {
               throw "The application did not create its $directory directory beside the executable."
